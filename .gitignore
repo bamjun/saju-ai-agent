@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+chroma_saju_db/
+reports/
+.pytest_cache/
+.DS_Store

@@ -1,0 +1,70 @@
+name: saju-ai CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 코드 받기
+        uses: actions/checkout@v7
+
+      - name: 파이썬 3.11 준비
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: 검사 도구 설치
+        run: pip install flake8 pytest langchain-core
+
+      - name: 문법 · 스타일 검사 (flake8)
+        run: flake8 .
+
+      - name: 단위 테스트 (pytest)
+        run: pytest -q
+
+  deploy:
+    needs: test
+    if: vars.H200_DEPLOY == 'on'
+    runs-on: [self-hosted, Linux, h200-deploy]
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: H200 접속 확인
+        run: ssh -o BatchMode=yes -o ConnectTimeout=10 h200 "echo SSH_OK && whoami && hostname"
+
+      - name: 코드 받기
+        uses: actions/checkout@v7
+
+      - name: 압축하기 (.git 빼고)
+        run: tar --exclude=.git -cvf "$RUNNER_TEMP/deploy.tar" .
+
+      - name: H200 으로 보내기
+        run: scp -o BatchMode=yes "$RUNNER_TEMP/deploy.tar" h200:~/deploy.tar
+
+      - name: 컨테이너 정리 · 압축 풀기 · .env 복사
+        run: >-
+          ssh -o BatchMode=yes h200
+          'docker rm -f saju-ai-backend-$USER saju-ai-frontend-$USER 2>/dev/null;
+          mkdir -p ~/projects/5_Capstone/project &&
+          tar -xf ~/deploy.tar -C ~/projects/5_Capstone/project &&
+          rm ~/deploy.tar &&
+          (test -f ~/projects/5_Capstone/project/.env || cp ~/projects/5_Capstone/project/.env.example ~/projects/5_Capstone/project/.env)'
+
+      - name: compose 로 다시 올리기
+        run: ssh -o BatchMode=yes h200 'cd ~/projects/5_Capstone/project && docker compose up -d --build'
+
+      - name: 백엔드 /health 확인
+        run: >-
+          ssh -o BatchMode=yes h200
+          'cd ~/projects/5_Capstone/project && set -a && . ./.env && set +a &&
+          for i in $(seq 1 30); do curl -sf localhost:$BACKEND_PORT/health && exit 0; sleep 5; done; exit 1'
